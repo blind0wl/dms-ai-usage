@@ -37,7 +37,7 @@ chmod +x "$mock_curl"
 
 # Fake `claude` binary so the script's installed-check passes regardless of
 # whether the real CLI is on the host PATH (it isn't on a clean CI runner).
-# Only its presence on PATH is checked; it's never actually invoked.
+# The Script can check its presence and version without running the real CLI.
 mock_claude="$TMPDIR_ROOT/claude"
 cat > "$mock_claude" << 'CLAUDEEOF'
 #!/usr/bin/env bash
@@ -825,6 +825,71 @@ assert_eq "$(echo "$LIST29D" | grep -c "^ACCOUNTS=")" "1" "an uninstalled Source
 assert_eq "$(echo "$LIST29D" | grep "^ACCOUNT_ORIGINS=" | cut -d= -f2)" "" "an uninstalled Source answers with an empty origins key"
 assert_eq "$(echo "$LIST29D" | grep -c "^ACCOUNT_ORIGINS=")" "1" "an uninstalled Source still answers with the origins key"
 assert_eq "$(echo "$LIST29D" | grep "^CREDS_STATUS=" | cut -d= -f2)" "not_installed" "an uninstalled Source says so in its listing answer"
+assert_eq "$(echo "$LIST29D" | grep "^ACCOUNT_BANKED_RESETS=")" "ACCOUNT_BANKED_RESETS=" "an uninstalled Source reports an empty reset list"
+
+echo "=== Test 30: Claude Code's saved banked resets ==="
+ENV30=$(setup_env "test30")
+RESET_FILE="$ENV30/.claude.json"
+mkdir -p "$ENV30/.ccs/instances/work/projects"
+UUID="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+OTHER_UUID="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+GRANTS='{"grants":[
+    {"resets_left":2,"ends_at":"2026-12-25T07:59:00.1234+00:00","paused":false},
+    {"resets_left":1,"ends_at":"2026-12-25T08:00:00Z","paused":false},
+    {"resets_left":5,"ends_at":"2026-12-25T08:00:00Z","paused":true},
+    {"resets_left":1,"ends_at":"2026-02-31T07:59:00Z"},
+    {"resets_left":1.5},
+    {"resets_left":"2"},
+    7
+]}'
+EXPECTED_RESETS='{"count":4,"expiries":[1798185540123,1798185540123,1798185600000]}'
+saved_resets() {
+    jq -n --arg uuid "$1" --arg cached_uuid "$2" --argjson fetched "$3" --argjson answer "$4" '{
+        oauthAccount: {accountUuid: $uuid, emailAddress: "local@example.test"},
+        cachedUsageUtilization: {
+            accountUuid: $cached_uuid, fetchedAtMs: $fetched, utilization: {cedar_ember: $answer}
+        }
+    }'
+}
+reported_resets() {
+    run_script "$ENV30" | sed -n 's/^ACCOUNT_BANKED_RESETS=//p'
+}
+
+saved_resets "$UUID" "$UUID" 200 "$GRANTS" > "$RESET_FILE"
+saved_resets "$OTHER_UUID" "$OTHER_UUID" 100 '{"grants":[{"resets_left":1}]}' > "$ENV30/.ccs/instances/work/.claude.json"
+cp "$RESET_FILE" "$TMPDIR_ROOT/claude-before.json"
+assert_eq "$(reported_resets)" "default:$EXPECTED_RESETS|work:{\"count\":1,\"expiries\":[]}" "each Profile gets its own held resets and valid expiries"
+if cmp -s "$RESET_FILE" "$TMPDIR_ROOT/claude-before.json"; then
+    pass ".claude.json is byte-identical after reading"
+else
+    fail ".claude.json changed while reading"
+fi
+
+saved_resets "$UUID" "$UUID" 300 null > "$RESET_FILE"
+assert_eq "$(reported_resets)" "default:$EXPECTED_RESETS|work:{\"count\":1,\"expiries\":[]}" "a null answer retains the saved count across runs"
+
+saved_resets "$UUID" "$UUID" 400 '{"grants":[]}' > "$ENV30/.claude/.claude.json"
+saved_resets "$UUID" "$UUID" 350 "$GRANTS" > "$RESET_FILE"
+assert_eq "$(reported_resets)" 'default:null|work:{"count":1,"expiries":[]}' "the newer empty grants list in ~/.claude clears the count"
+
+rm "$ENV30/.claude/.claude.json"
+assert_eq "$(reported_resets)" 'default:null|work:{"count":1,"expiries":[]}' "an older answer cannot replace the remembered empty list"
+
+saved_resets "$UUID" "$OTHER_UUID" 500 "$GRANTS" > "$RESET_FILE"
+assert_eq "$(reported_resets)" 'default:null|work:{"count":1,"expiries":[]}' "a cache from a different login is ignored"
+
+saved_resets '../invalid' '../invalid' 500 "$GRANTS" > "$RESET_FILE"
+assert_eq "$(reported_resets)" 'default:null|work:{"count":1,"expiries":[]}' "a malformed account UUID is ignored"
+
+printf '{"claudeAiOauth":{"accessToken":"fake-token","subscriptionType":"pro"}}\n' > "$ENV30/.claude/.credentials.json"
+jq -n --arg identity "$ENV30/.claude/.credentials.json" '{
+    cached_at: (now | floor), identity: $identity, data: {five_hour: {utilization: 42}}
+}' > "$ENV30/.claude/usage-cache.json"
+OUTPUT30=$(run_script "$ENV30")
+assert_match "$OUTPUT30" '^FIVE_HOUR_UTIL=42$' "the malformed JSON test starts with a usable usage reading"
+printf '{"cachedUsageUtilization":' > "$RESET_FILE"
+OUTPUT30B=$(run_script "$ENV30")
+assert_eq "$OUTPUT30B" "$OUTPUT30" "malformed .claude.json leaves the usage report intact"
 
 # ============================================================
 echo ""
