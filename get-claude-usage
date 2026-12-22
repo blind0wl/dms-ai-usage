@@ -92,6 +92,7 @@ ACCOUNT_FIVE_HOUR_RESET=
 ACCOUNT_SEVEN_DAY_RESET=
 ACCOUNT_EXTRA_USAGE=
 ACCOUNT_SPEND=
+ACCOUNT_BANKED_RESETS=
 ACCOUNT_CREDS_STATUS=
 ACCOUNT_ORIGINS=
 ACCOUNT_SHADOWED=
@@ -593,6 +594,71 @@ fetch_profile_usage() {
     fi
 }
 
+# Keep the timestamp even for an empty answer, so an older file cannot bring
+# redeemed resets back. Lock the cache directory for the comparison and rename.
+remember_claude_resets() (
+    local cache="$CLAUDE_DIR/banked-resets-$1.json" answer="$2"
+    local saved newest tmp locked=false
+    if [ -n "$answer" ] && mkdir -p "$CLAUDE_DIR" && exec 9< "$CLAUDE_DIR" && flock -x 9; then
+        locked=true
+    fi
+    saved=$(jq -sce 'select(length == 1) | .[0] | select((.fetchedAtMs | type) == "number" and has("resets"))' "$cache") || saved=null
+    newest=$(jq -cn --argjson answer "${answer:-null}" --argjson saved "$saved" \
+        '[$answer, $saved] | max_by(.fetchedAtMs)') || return 0
+    if [ "$locked" = true ] && [ "$newest" != "$saved" ] && tmp=$(mktemp "$cache.XXXXXX"); then
+        if ! printf '%s\n' "$newest" > "$tmp" || ! mv -f "$tmp" "$cache"; then
+            rm -f "$tmp"
+        fi
+    fi
+    printf '%s\n' "$newest"
+)
+
+# Claude Code writes cedar_ember after interactive /usage. A null or absent
+# field means it skipped the question, so keep its last answer for this login.
+claude_banked_resets() {
+    local name="$1" dir file uuid answer
+    shift
+    local files=()
+    for dir in "$@"; do
+        [ -n "$dir" ] || continue
+        if [ "$dir" -ef "$CLAUDE_DIR" ]; then
+            files+=("$HOME/.claude.json")
+        fi
+        files+=("$dir/.claude.json")
+    done
+
+    for file in "${files[@]}"; do
+        [ -f "$file" ] || continue
+        IFS=$'\t' read -r uuid answer < <(jq -ers --arg name "$name" '
+            def expiry:
+                capture("\\A(?<whole>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.(?<fraction>[0-9]+))?(?:Z|\\+00:00)\\z")
+                | (.whole + "Z") as $utc
+                | ($utc | fromdateiso8601) as $seconds
+                | select(($seconds | todateiso8601) == $utc)
+                | $seconds * 1000 + (((.fraction // "") + "000")[:3] | tonumber);
+            select(length == 1) | .[0]
+            | .oauthAccount as $account
+            | .cachedUsageUtilization as $usage
+            | $usage.accountUuid as $uuid
+            | select($uuid == $account.accountUuid
+                     and ($uuid | test("\\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z"; "i")))
+            | select($name == "" or (($account.emailAddress | ascii_downcase) == ($name | ascii_downcase)))
+            | $usage.utilization.cedar_ember as $answer
+            | [$uuid, (if ($answer | type) == "object" and ($usage.fetchedAtMs | type) == "number" then
+                (reduce ($answer.grants | arrays | .[]
+                         | objects | select(.paused == false or .paused == null)
+                         | select(.resets_left | numbers | . > 0 and floor == .)) as $grant
+                    ({count: 0, expiries: []};
+                        .count += $grant.resets_left
+                        | .expiries += [(try ($grant.ends_at | expiry) catch empty) as $end
+                                        | range(0; $grant.resets_left) | $end])) as $resets
+                | {fetchedAtMs: $usage.fetchedAtMs, resets: (if $resets.count > 0 then $resets else null end)}
+                | tojson
+            else "" end)] | @tsv' "$file") || continue
+        remember_claude_resets "$uuid" "$answer"
+    done | jq -sc 'max_by(.fetchedAtMs) | .resets'
+}
+
 # --- Collect profile list ---
 # A Profile's value is its Claude config directory. The registry compares values
 # as strings, so the path is resolved first: two spellings of one directory, or a
@@ -653,7 +719,7 @@ for arg in "$@"; do
 done
 
 # With cli-proxy holding Claude auths, they are the Profiles and the local ones
-# above are kept aside for their transcripts alone (ADR 0009).
+# above are kept aside for their transcripts and saved banked resets.
 cliproxy_take_registry
 
 # The settings page's Profile editor asks for the list on its own, with the same
@@ -753,6 +819,7 @@ PROF_SEVEN_DAY_RESET_LIST=""
 PROF_EXTRA_USAGE_LIST=""
 PROF_CREDS_STATUS_LIST=""
 PROF_SPEND_LIST=""
+PROF_BANKED_RESETS_LIST=""
 BLOCKING_REQUIREMENTS=""
 
 # Reads one token stats file into the p_* values and adds them to the Source's
@@ -878,6 +945,12 @@ for idx in "${!TMPFILES[@]}"; do
     PROF_EXTRA_USAGE_LIST="${PROF_EXTRA_USAGE_LIST:+${PROF_EXTRA_USAGE_LIST},}${pname}:${p_extra}"
     PROF_CREDS_STATUS_LIST="${PROF_CREDS_STATUS_LIST:+${PROF_CREDS_STATUS_LIST},}${pname}:${p_creds}"
     PROF_SPEND_LIST="${PROF_SPEND_LIST:+${PROF_SPEND_LIST}|}${pname}:${p_spend}"
+    if [ "$CLIPROXY_ACTIVE" -eq 1 ]; then
+        p_resets=$(claude_banked_resets "$pname" "${LOCAL_ACCOUNT_VALUES[@]:-}" 2>/dev/null) || p_resets=null
+    else
+        p_resets=$(claude_banked_resets "" "${ACCOUNT_VALUES[$idx]}" 2>/dev/null) || p_resets=null
+    fi
+    PROF_BANKED_RESETS_LIST="${PROF_BANKED_RESETS_LIST:+${PROF_BANKED_RESETS_LIST}|}${pname}:${p_resets}"
 
     rm -f "$tmpf" "$usage_tmpf"
 done
@@ -956,4 +1029,5 @@ echo "ACCOUNT_FIVE_HOUR_RESET=${PROF_FIVE_HOUR_RESET_LIST}"
 echo "ACCOUNT_SEVEN_DAY_RESET=${PROF_SEVEN_DAY_RESET_LIST}"
 echo "ACCOUNT_EXTRA_USAGE=${PROF_EXTRA_USAGE_LIST}"
 echo "ACCOUNT_SPEND=${PROF_SPEND_LIST}"
+echo "ACCOUNT_BANKED_RESETS=${PROF_BANKED_RESETS_LIST}"
 echo "ACCOUNT_CREDS_STATUS=${PROF_CREDS_STATUS_LIST}"

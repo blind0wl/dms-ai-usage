@@ -491,7 +491,7 @@ var SOURCES = [
             fieldLabelKey: "Config directory",
             placeholder: "~/.ccp/data/work",
             fields: pickFields("claude", [
-                "SUBSCRIPTION", "TIER", "CREDS_STATUS",
+                "SUBSCRIPTION", "TIER", "CREDS_STATUS", "BANKED_RESETS",
                 "WEEK_TOKENS", "MONTH_TOKENS", "WEEK_MESSAGES",
                 "WEEK_SESSIONS", "TODAY_COST", "WEEK_COST",
                 "MONTH_COST", "EXTRA_USAGE", "SPEND", "DAILY",

@@ -64,6 +64,8 @@ case "$url" in
 esac
 CURLEOF
 chmod +x "$STUB/bin/curl"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/bin/claude"
+chmod +x "$STUB/bin/claude"
 
 # Claude's usage cache would otherwise answer a run from the one before it.
 reset_stub() {
@@ -99,14 +101,29 @@ printf '{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":33,"r
 printf '{"usage":{"rolling":{"percent":12,"resetsAt":"2026-10-28T01:00:00Z"},"weekly":{"percent":3,"resetsAt":"2026-11-01T00:00:00Z"}}}' > "$STUB/upstream-o1.json"
 
 echo "=== cli-proxy's Claude auths replace the local Profiles ==="
+mkdir -p "$HOME_DIR/work/projects"
+cat > "$HOME_DIR/work/.claude.json" <<'CLAUDEJSON'
+{
+    "oauthAccount": {"accountUuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "emailAddress": "A@X.COM"},
+    "cachedUsageUtilization": {
+        "accountUuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "fetchedAtMs": 1797920260000,
+        "utilization": {"cedar_ember": {"grants": [{"resets_left": 1, "ends_at": "2026-12-25T07:59:00+00:00"}]}}
+    }
+}
+CLAUDEJSON
+jq '.cachedUsageUtilization.fetchedAtMs -= 1
+    | .cachedUsageUtilization.utilization.cedar_ember.grants = []' \
+    "$HOME_DIR/work/.claude.json" > "$HOME_DIR/.claude.json"
 reset_stub
 auth_files "$THREE_AUTHS"
-OUT=$(run get-claude-usage)
+OUT=$(run get-claude-usage "work=$HOME_DIR/work")
 assert_eq "$(value_of "$OUT" ACCOUNTS)" "a@x.com,b@y.com" "the Profiles are cli-proxy's Claude auths"
 assert_eq "$(value_of "$OUT" CLIPROXY)" "true" "the report says cli-proxy answered"
 assert_eq "$(value_of "$OUT" FIVE_HOUR_UTIL)" "42" "the Source reading is the first enabled auth's"
 assert_eq "$(value_of "$OUT" CREDS_STATUS)" "ok" "the Source status is the first enabled auth's"
 assert_eq "$(value_of "$OUT" ACCOUNT_CREDS_STATUS)" "a@x.com:ok,b@y.com:disabled" "a disabled auth is listed as disabled"
+assert_eq "$(value_of "$OUT" ACCOUNT_BANKED_RESETS)" 'a@x.com:{"count":1,"expiries":[1798185540000]}|b@y.com:null' "only the auth matching an email gets the newest answer across local Profiles"
 assert_eq "$(grep -c '"auth_index":"c2"' "$STUB/api-calls.log" || true)" "0" "a disabled auth is never asked for usage"
 # shellcheck disable=SC2016
 assert_eq "$(jq -r '.header.Authorization' < "$STUB/api-calls.log")" 'Bearer $TOKEN$' "cli-proxy puts the token in the request"
@@ -123,8 +140,9 @@ auth_files '{"files":[
  {"auth_index":"c2aa0000","provider":"claude","email":"a@x.com","disabled":false},
  {"auth_index":"c2aa1111","provider":"claude","email":"a@x.com","disabled":true}]}'
 cp "$STUB/upstream-c1.json" "$STUB/upstream-c2aa0000.json"
-OUT=$(run get-claude-usage)
+OUT=$(run get-claude-usage "work=$HOME_DIR/work")
 assert_eq "$(value_of "$OUT" ACCOUNT_CREDS_STATUS)" "a@x.com:ok,a@x.com c2aa:ok,a@x.com c2aa1111:disabled" "each keeps its own name and status"
+assert_eq "$(value_of "$OUT" ACCOUNT_BANKED_RESETS)" 'a@x.com:{"count":1,"expiries":[1798185540000]}|a@x.com c2aa:null|a@x.com c2aa1111:null' "suffixed duplicate emails have no matching Profile"
 auth_files "$THREE_AUTHS"
 
 echo "=== an expired cli-proxy auth reports expired ==="

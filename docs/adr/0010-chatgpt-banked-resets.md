@@ -1,4 +1,4 @@
-# ChatGPT banked resets are read-only
+# ChatGPT and Claude banked resets are read-only
 
 ChatGPT's `wham/usage` response carries the held count in
 `rate_limit_reset_credits.available_count`. When that count is positive, the
@@ -17,6 +17,9 @@ and a stale reading keeps the count and next expiry without advice.
 `applicable_available_count` is ignored: it read 0 beside a held, available
 reset, and its meaning is undocumented.
 
-Claude also grants banked resets, but they are left out. Its usage endpoint
-answers this plugin's User-Agent with `ineligible_reason: "surface"`, and
-presenting the plugin as Claude's own client to get past that was rejected.
+Claude Code saves its own banked reset answer in `.claude.json` when the user
+opens `/usage` interactively. The Script reads that answer without making a
+request or borrowing Claude Code's client identity. A null or absent answer
+means Claude Code skipped the question, so the Script remembers the last
+answer for that login on disk. New or redeemed resets show up only after the
+user opens `/usage` again in Claude Code on this machine.
