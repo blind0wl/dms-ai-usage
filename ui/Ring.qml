@@ -10,12 +10,25 @@ Canvas {
     property real percent: 0
     property var pace: null
     property bool showPaceTick: false
+    property bool showBankedReset: false
     // False when there is no current reading to draw (missing credentials, or an
     // unavailable endpoint). The track still draws, so the Source keeps its slot,
     // but no arc and no pace tick, so no fabricated value is shown.
     property bool hasReading: true
     property real ringRadius: width * 0.375
     property real ringWidth: width * 0.125
+
+    Rectangle {
+        visible: ring.showBankedReset
+        anchors.top: parent.top
+        anchors.right: parent.right
+        width: ring.width / 3
+        height: width
+        radius: width / 2
+        color: Theme.primary
+        border.width: 1
+        border.color: Theme.surface
+    }
 
     renderStrategy: Canvas.Cooperative
     onPercentChanged: requestPaint()

@@ -149,7 +149,7 @@ PluginComponent {
     // a property of the whole set, so it comes from the registry rather than from
     // any one Source's descriptor (ADR 0003), and it is empty when there are
     // fewer than two Sources to compare.
-    readonly property var overviewRows: Sources.overviewRows(root.overviewStates)
+    readonly property var overviewRows: Sources.overviewRows(root.overviewStates, root.countdownNow)
 
     // The Overview's own toggle is on and there is something to rank. Below two
     // visible Sources the tab is absent, so the single-Source installs inherited
@@ -283,6 +283,12 @@ PluginComponent {
 
     function pillUtilisation(id) {
         return Sources.pillUtilisation(root.stateFor(id)) || 0;
+    }
+
+    function pillBankedReset(id) {
+        return Sources.bankedResetRows(root.stateFor(id), root.countdownNow).some(function (row) {
+            return row.advice === "use";
+        });
     }
 
     function paceFor(source, which) {
@@ -715,6 +721,10 @@ PluginComponent {
             return overlay && overlay.credsStatus ? overlay.credsStatus : "";
         }
 
+        function bankedResetLabel(row) {
+            return Format.formatBankedReset(row, root.lang);
+        }
+
         // Selecting a tab is what a press on an Overview row does: the Overview
         // answers "which one", the Source's own tab answers "why".
         function selectTab(id) {
@@ -734,8 +744,9 @@ PluginComponent {
         }
         var d = Sources.byId(id);
         var sel = root.selectedAccount[id] || "all";
+        var source = root.stateFor(id);
         return {
-            source: root.stateFor(id),
+            source: source,
             sourceId: id,
             brandColor: root.brandColor(id),
             api: root.api,
@@ -745,6 +756,7 @@ PluginComponent {
             dayLabels: root.dayLabels,
             todayIndex: root.todayIndex,
             accounts: root.accountNames(id),
+            bankedResets: Sources.bankedResetRows(source, root.countdownNow, sel),
             selected: sel,
             accountSelected: sel !== "all",
             accountName: sel,
@@ -784,6 +796,7 @@ PluginComponent {
                         percent: root.pillUtilisation(hGroup.modelData.id)
                         pace: root.paceFor(root.stateFor(hGroup.modelData.id), "primary")
                         hasReading: root.pillHasReading(hGroup.modelData.id)
+                        showBankedReset: root.pillBankedReset(hGroup.modelData.id)
                         showPaceTick: false
                     }
 
@@ -841,6 +854,7 @@ PluginComponent {
                         percent: root.pillUtilisation(vGroup.modelData.id)
                         pace: root.paceFor(root.stateFor(vGroup.modelData.id), "primary")
                         hasReading: root.pillHasReading(vGroup.modelData.id)
+                        showBankedReset: root.pillBankedReset(vGroup.modelData.id)
                         showPaceTick: false
                     }
 

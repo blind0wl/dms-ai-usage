@@ -1,6 +1,16 @@
 .pragma library
 
 var strings = {
+    "Use a banked reset now · %1 held": {
+        fr: "Utiliser une recharge de limites maintenant · %1 en réserve",
+        es: "Usa un reinicio de límites ahora · %1 en reserva"
+    },
+    "Hold %1 banked reset": { fr: "Garder %1 recharge de limites", es: "Conserva %1 reinicio de límites" },
+    "Hold %1 banked resets": { fr: "Garder %1 recharges de limites", es: "Conserva %1 reinicios de límites" },
+    "%1 banked reset": { fr: "%1 recharge de limites en réserve", es: "%1 reinicio de límites en reserva" },
+    "%1 banked resets": { fr: "%1 recharges de limites en réserve", es: "%1 reinicios de límites en reserva" },
+    "next expires %1": { fr: "prochaine expiration le %1", es: "el próximo caduca el %1" },
+    "Expires %1": { fr: "Expire le %1", es: "Caduca el %1" },
     "Monthly budget": { fr: "Budget mensuel", es: "Presupuesto mensual" },
     "Unlimited": { fr: "Illimité", es: "Sin límite" },
     "Allowance unavailable": { fr: "Budget indisponible", es: "Presupuesto no disponible" },

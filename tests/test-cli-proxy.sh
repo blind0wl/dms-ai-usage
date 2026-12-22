@@ -52,6 +52,9 @@ case "$url" in
     */v0/management/api-call)
         printf '%s\n' "$data" >> "$STUB/api-calls.log"
         index=$(printf '%s' "$data" | jq -r '.auth_index')
+        if [[ "$(jq -r '.url' <<< "$data")" == */rate-limit-reset-credits ]]; then
+            index="$index-resets"
+        fi
         status=$(cat "$STUB/upstream-$index.status" 2>/dev/null || echo 200)
         jq -cn --rawfile b "$STUB/upstream-$index.json" --argjson s "$status" \
             '{status_code: $s, header: {}, body: $b}'
@@ -165,6 +168,24 @@ OUT=$(run get-chatgpt-usage)
 assert_eq "$(value_of "$OUT" ACCOUNTS)" "c@z.com" "ChatGPT's Accounts are cli-proxy's Codex auths"
 assert_eq "$(value_of "$OUT" PRIMARY_UTIL)" "33" "ChatGPT's reading comes through api-call"
 assert_eq "$(jq -r '.header["ChatGPT-Account-Id"]' < "$STUB/api-calls.log")" "acct-9" "the ChatGPT account id rides the request"
+assert_eq "$(wc -l < "$STUB/api-calls.log")" "1" "an absent count skips the cli-proxy detail request"
+
+reset_stub
+jq '.rate_limit_reset_credits = {available_count: 1, applicable_available_count: 0}' \
+    "$STUB/upstream-x1.json" > "$STUB/usage-with-resets.json"
+mv "$STUB/usage-with-resets.json" "$STUB/upstream-x1.json"
+printf '%s' '{"credits":[{"status":"available","expires_at":"2026-12-27T06:31:51Z"}]}' > "$STUB/upstream-x1-resets.json"
+OUT=$(run get-chatgpt-usage)
+assert_eq "$(value_of "$OUT" ACCOUNT_BANKED_RESETS)" 'c@z.com:{"count":1,"expiries":[1798353111000]}' "cli-proxy supplies the holding Account's expiry"
+assert_eq "$(jq -sr 'map(.method) | join(",")' "$STUB/api-calls.log")" "GET,GET" "both upstream calls are read-only"
+assert_eq "$(jq -sr '.[0].header == .[1].header and .[0].auth_index == .[1].auth_index' "$STUB/api-calls.log")" "true" "both calls use the same auth and headers"
+
+reset_stub
+printf '503' > "$STUB/upstream-x1-resets.status"
+OUT=$(run get-chatgpt-usage)
+assert_eq "$(value_of "$OUT" ACCOUNT_BANKED_RESETS)" 'c@z.com:{"count":1,"expiries":[]}' "a failed cli-proxy detail request keeps the held count"
+assert_eq "$(value_of "$OUT" PRIMARY_UTIL)" "33" "a failed cli-proxy detail request keeps utilisation"
+assert_eq "$(value_of "$OUT" CREDS_STATUS)" "ok" "a failed cli-proxy detail request keeps usage status"
 
 reset_stub
 OUT=$(run get-opencode-go-usage)

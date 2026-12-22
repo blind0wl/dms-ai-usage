@@ -79,6 +79,7 @@ ACCOUNT_PRIMARY_RESET=
 ACCOUNT_SECONDARY_UTIL=
 ACCOUNT_SECONDARY_RESET=
 ACCOUNT_CREDS_STATUS=
+ACCOUNT_BANKED_RESETS=
 ACCOUNT_ORIGINS=
 ACCOUNT_SHADOWED=
 ACCOUNT_WEEK_TOKENS=
@@ -319,12 +320,25 @@ count_account_alltime() {
         "$alltime_sessions" "${alltime_messages:-0}" "$first_session" > "$out_file"
 }
 
+# The optional detail endpoint enriches the count from usage. Keep only
+# eligible expiries, converted to epoch milliseconds for the Account wire.
+banked_reset_expiries() {
+    jq -sce '
+        if length != 1 or (.[0].credits | type) != "array" then error("expected credits array") else .[0].credits end
+        | map(select(.status == "available" and .is_supported_by_plan != false)
+              | .expires_at | select(. != null)
+              | capture("^(?<whole>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.(?<fraction>[0-9]+))?Z\\z")
+                // error("invalid expiry")
+              | ((.whole + "Z" | fromdateiso8601) * 1000
+                 + (((.fraction // "") + "000")[:3] | tonumber)))'
+}
+
 # --- Per-account credentials + usage fetcher ---
 # Usage: fetch_account_usage <codex_home_dir> <out_tmpfile>
 # Writes PLAN_TYPE, PRIMARY_UTIL, PRIMARY_RESET, PRIMARY_WINDOW_SECONDS,
 #        SECONDARY_UTIL, SECONDARY_RESET, SECONDARY_WINDOW_SECONDS,
-#        CREDITS_BALANCE, CREDITS_HAS, CREDS_STATUS to out_tmpfile. A jq that
-#        fails reports Blocked (a body that is not valid JSON reports
+#        CREDITS_BALANCE, CREDITS_HAS, BANKED_RESETS, CREDS_STATUS to out_tmpfile.
+#        A jq that fails reports Blocked (a body that is not valid JSON reports
 #        Unavailable) instead of a credential verdict (ADR 0005).
 fetch_account_usage() {
     local codex_home="$1"
@@ -335,6 +349,7 @@ fetch_account_usage() {
     local primary_util=0 primary_reset="" primary_window=0
     local secondary_util=0 secondary_reset="" secondary_window=0
     local credits_balance="0" credits_has="false"
+    local banked_resets="keep"
     # CREDS_STATUS: "ok" once a usage response is confirmed fresh, "expired"
     # when a token exists but the API call failed to produce one, "missing"
     # when there's no auth file (or no usable token in it) to even try.
@@ -353,6 +368,7 @@ fetch_account_usage() {
             "SECONDARY_WINDOW_SECONDS=$secondary_window" \
             "CREDITS_BALANCE=$credits_balance" \
             "CREDITS_HAS=$credits_has" \
+            "BANKED_RESETS=$banked_resets" \
             "CREDS_STATUS=$creds_status"
     }
 
@@ -368,15 +384,18 @@ fetch_account_usage() {
         fi
     }
 
-    local api_resp
+    local api_resp cp_headers
+    local wham_url="https://chatgpt.com/backend-api/wham"
+    local -a usage_headers
 
     # A cli-proxy Account has no auth file here: cli-proxy holds the token and
     # puts it in the request itself, and refreshes it on its own schedule.
     if [[ "$codex_home" == "$CLIPROXY_VALUE_PREFIX"* ]]; then
         local cp_account="${codex_home#"$CLIPROXY_VALUE_PREFIX"}" cp_raw cp_status
         cp_account="${cp_account#*:}"
-        cp_raw=$(cliproxy_call "$codex_home" "https://chatgpt.com/backend-api/wham/usage" \
-            "$(jq -cn --arg a "$cp_account" '{"Authorization": "Bearer $TOKEN$", "User-Agent": "codex-cli"} + (if $a != "" then {"ChatGPT-Account-Id": $a} else {} end)')")
+        # shellcheck disable=SC2016
+        cp_headers=$(jq -cn --arg a "$cp_account" '{"Authorization": "Bearer $TOKEN$", "User-Agent": "codex-cli"} + (if $a != "" then {"ChatGPT-Account-Id": $a} else {} end)') || cp_headers=""
+        cp_raw=$(cliproxy_call "$codex_home" "$wham_url/usage" "$cp_headers")
         cp_status="${cp_raw##*$'\n'}"
         api_resp="${cp_raw%$'\n'*}"
         # The api-call route failing is cli-proxy's, not the token's.
@@ -446,11 +465,12 @@ fetch_account_usage() {
             fi
         fi
 
-        api_resp=$(curl -s --max-time 5 \
-            -H "Authorization: Bearer $token" \
-            -H "ChatGPT-Account-Id: $account_id" \
-            -H "User-Agent: codex-cli" \
-            "https://chatgpt.com/backend-api/wham/usage" 2>/dev/null || echo '{}')
+        usage_headers=(
+            -H "Authorization: Bearer $token"
+            -H "ChatGPT-Account-Id: $account_id"
+            -H "User-Agent: codex-cli"
+        )
+        api_resp=$(curl -s --max-time 5 "${usage_headers[@]}" "$wham_url/usage" 2>/dev/null) || api_resp='{}'
     fi
 
     # The response body separates the two jq failure modes (ADR 0005). A body
@@ -489,6 +509,25 @@ fetch_account_usage() {
             creds_status="ok"
         else
             creds_status="expired"
+        fi
+    fi
+
+    if [ "$creds_status" = "ok" ]; then
+        banked_resets=null
+        local reset_count="" detail="" expiries
+        if [[ "${cp_status:-200}" == 2[0-9][0-9] ]]; then
+            reset_count=$(jq -r '.rate_limit_reset_credits.available_count | numbers | select(. > 0 and floor == .)' \
+                <<< "$api_resp" 2>/dev/null) || reset_count=""
+        fi
+        if [[ "$reset_count" =~ ^[1-9][0-9]*$ ]]; then
+            if [[ "$codex_home" == "$CLIPROXY_VALUE_PREFIX"* ]]; then
+                cp_raw=$(cliproxy_call "$codex_home" "$wham_url/rate-limit-reset-credits" "$cp_headers") || cp_raw=""
+                [[ "${cp_raw##*$'\n'}" == 2[0-9][0-9] ]] && detail="${cp_raw%$'\n'*}"
+            else
+                detail=$(curl -fs --max-time 5 "${usage_headers[@]}" "$wham_url/rate-limit-reset-credits" 2>/dev/null) || detail=""
+            fi
+            expiries=$(banked_reset_expiries <<< "$detail" 2>/dev/null) || expiries='[]'
+            banked_resets="{\"count\":$reset_count,\"expiries\":$expiries}"
         fi
     fi
 
@@ -644,6 +683,7 @@ ACCOUNT_PRIMARY_RESET_LIST=""
 ACCOUNT_SECONDARY_UTIL_LIST=""
 ACCOUNT_SECONDARY_RESET_LIST=""
 ACCOUNT_CREDS_STATUS_LIST=""
+ACCOUNT_BANKED_RESETS_LIST=""
 ACCOUNT_WEEK_TOKENS_LIST=""
 ACCOUNT_MONTH_TOKENS_LIST=""
 ACCOUNT_WEEK_MESSAGES_LIST=""
@@ -748,6 +788,7 @@ for idx in "${!USAGE_TMPFILES[@]}"; do
     a_ch=$(result_value "$usage_tmpf" CREDITS_HAS false)
     a_cs=$(result_value "$usage_tmpf" CREDS_STATUS missing)
     a_br=$(result_value "$usage_tmpf" BLOCKING_REQUIREMENT "")
+    a_banked_resets=$(result_value "$usage_tmpf" BANKED_RESETS keep)
 
     add_token_totals "$tokens_tmpf" "$alltime_tmpf"
 
@@ -773,6 +814,7 @@ for idx in "${!USAGE_TMPFILES[@]}"; do
     ACCOUNT_SECONDARY_UTIL_LIST="${ACCOUNT_SECONDARY_UTIL_LIST:+${ACCOUNT_SECONDARY_UTIL_LIST},}${aname}:${a_su}"
     ACCOUNT_SECONDARY_RESET_LIST="${ACCOUNT_SECONDARY_RESET_LIST:+${ACCOUNT_SECONDARY_RESET_LIST},}${aname}:${a_sr}"
     ACCOUNT_CREDS_STATUS_LIST="${ACCOUNT_CREDS_STATUS_LIST:+${ACCOUNT_CREDS_STATUS_LIST},}${aname}:${a_cs}"
+    ACCOUNT_BANKED_RESETS_LIST="${ACCOUNT_BANKED_RESETS_LIST:+${ACCOUNT_BANKED_RESETS_LIST}|}${aname}:${a_banked_resets}"
     # A cli-proxy Account has no session logs of its own, so it reports none
     # rather than a zero it never counted.
     if [ "$CLIPROXY_ACTIVE" -eq 0 ]; then
@@ -849,6 +891,7 @@ echo "ACCOUNT_PRIMARY_UTIL=${ACCOUNT_PRIMARY_UTIL_LIST}"
 echo "ACCOUNT_PRIMARY_RESET=${ACCOUNT_PRIMARY_RESET_LIST}"
 echo "ACCOUNT_SECONDARY_UTIL=${ACCOUNT_SECONDARY_UTIL_LIST}"
 echo "ACCOUNT_SECONDARY_RESET=${ACCOUNT_SECONDARY_RESET_LIST}"
+echo "ACCOUNT_BANKED_RESETS=${ACCOUNT_BANKED_RESETS_LIST}"
 echo "ACCOUNT_CREDS_STATUS=${ACCOUNT_CREDS_STATUS_LIST}"
 echo "ACCOUNT_WEEK_TOKENS=${ACCOUNT_WEEK_TOKENS_LIST}"
 echo "ACCOUNT_MONTH_TOKENS=${ACCOUNT_MONTH_TOKENS_LIST}"

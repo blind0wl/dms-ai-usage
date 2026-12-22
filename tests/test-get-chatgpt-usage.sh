@@ -128,7 +128,7 @@ ENV1=$(setup_env "test1")
 write_auth "$ENV1/.codex" 9999999999 "$(date -Iseconds)"
 OUTPUT1=$(run_script "$ENV1")
 
-EXPECTED_KEYS="PLAN_TYPE PRIMARY_UTIL PRIMARY_RESET PRIMARY_WINDOW_SECONDS SECONDARY_UTIL SECONDARY_RESET SECONDARY_WINDOW_SECONDS CREDITS_BALANCE CREDITS_HAS CREDS_STATUS WEEK_TOKENS WEEK_MESSAGES WEEK_SESSIONS MONTH_TOKENS DAILY WEEK_MODELS TODAY_COST WEEK_COST MONTH_COST DAILY_COSTS USD_EUR_RATE ACCOUNTS ACCOUNT_SUBSCRIPTION ACCOUNT_PRIMARY_UTIL ACCOUNT_PRIMARY_RESET ACCOUNT_SECONDARY_UTIL ACCOUNT_SECONDARY_RESET ACCOUNT_CREDS_STATUS ACCOUNT_WEEK_TOKENS ACCOUNT_MONTH_TOKENS ACCOUNT_WEEK_MESSAGES ACCOUNT_WEEK_SESSIONS ACCOUNT_DAILY ACCOUNT_WEEK_MODELS ACCOUNT_TODAY_COST ACCOUNT_WEEK_COST ACCOUNT_MONTH_COST ACCOUNT_DAILY_COSTS"
+EXPECTED_KEYS="PLAN_TYPE PRIMARY_UTIL PRIMARY_RESET PRIMARY_WINDOW_SECONDS SECONDARY_UTIL SECONDARY_RESET SECONDARY_WINDOW_SECONDS CREDITS_BALANCE CREDITS_HAS CREDS_STATUS WEEK_TOKENS WEEK_MESSAGES WEEK_SESSIONS MONTH_TOKENS DAILY WEEK_MODELS TODAY_COST WEEK_COST MONTH_COST DAILY_COSTS USD_EUR_RATE ACCOUNTS ACCOUNT_SUBSCRIPTION ACCOUNT_PRIMARY_UTIL ACCOUNT_PRIMARY_RESET ACCOUNT_SECONDARY_UTIL ACCOUNT_SECONDARY_RESET ACCOUNT_CREDS_STATUS ACCOUNT_BANKED_RESETS ACCOUNT_WEEK_TOKENS ACCOUNT_MONTH_TOKENS ACCOUNT_WEEK_MESSAGES ACCOUNT_WEEK_SESSIONS ACCOUNT_DAILY ACCOUNT_WEEK_MODELS ACCOUNT_TODAY_COST ACCOUNT_WEEK_COST ACCOUNT_MONTH_COST ACCOUNT_DAILY_COSTS"
 for key in $EXPECTED_KEYS; do
     if echo "$OUTPUT1" | grep -q "^${key}="; then
         pass "key $key present"
@@ -637,6 +637,74 @@ assert_eq "$(echo "$OUTPUT5" | grep '^DAILY_COSTS=' | cut -d= -f2)" "0.00,0.00,0
     "the not-installed answer carries a zero DAILY_COSTS"
 assert_eq "$(echo "$OUTPUT5" | grep -c '^ACCOUNT_TODAY_COST=')" "1" \
     "the not-installed answer carries the per-Account cost keys"
+
+# ============================================================
+echo "=== Test 23: Banked resets are fetched only for Accounts holding them ==="
+# ============================================================
+reset_bin="$TMPDIR_ROOT/banked-resets"
+mkdir -p "$reset_bin"
+cat > "$reset_bin/curl" << 'CURLEOF'
+#!/usr/bin/env bash
+case "${!#}" in
+    */wham/usage)
+        if [[ " $* " == *"ChatGPT-Account-Id: acct-work "* ]]; then
+            printf '%s' '{"rate_limit":{"primary_window":{"used_percent":7}},"rate_limit_reset_credits":{"available_count":0}}'
+        else
+            printf '%s' "$BANKED_USAGE"
+        fi
+        ;;
+    */wham/rate-limit-reset-credits)
+        printf '%s\n' "$*" >> "$BANKED_CALLS"
+        printf '%s' "$BANKED_DETAIL"
+        exit "$BANKED_DETAIL_STATUS"
+        ;;
+    *) exit 7 ;;
+esac
+CURLEOF
+chmod +x "$reset_bin/curl"
+export BANKED_CALLS="$reset_bin/requests"
+export BANKED_USAGE='{"rate_limit":{"primary_window":{"used_percent":42}},"rate_limit_reset_credits":{"available_count":3,"applicable_available_count":0}}'
+export BANKED_DETAIL='{"available_count":9,"credits":[
+    {"status":"available","is_supported_by_plan":true,"expires_at":"2026-12-26T06:31:51.431244Z"},
+    {"status":"available","expires_at":"2026-12-27T06:31:51Z"},
+    {"status":"available","expires_at":null},
+    {"status":"redeemed","expires_at":"2026-12-01T06:31:51Z"},
+    {"status":"available","is_supported_by_plan":false,"expires_at":"2026-12-01T06:31:51Z"}]}'
+export BANKED_DETAIL_STATUS=0
+run_banked() {
+    PATH="$reset_bin:$TMPDIR_ROOT:$PATH" HOME="$ENV14" CODEX_HOME="$ENV14/.codex" \
+        XDG_CACHE_HOME="$ENV14/.cache" bash "$SCRIPT" "work=$ENV14/work" 2>/dev/null
+}
+resets_line() { printf '%s\n' "$1" | sed -n 's/^ACCOUNT_BANKED_RESETS=//p'; }
+
+output_banked=$(run_banked)
+assert_eq "$(resets_line "$output_banked")" 'default:{"count":3,"expiries":[1798266711431,1798353111000]}|work:null' \
+    "the usage count and eligible expiries belong to their Account"
+assert_match "$(cat "$BANKED_CALLS")" 'ChatGPT-Account-Id: acct-1 ' \
+    "the detail lookup sends the holding Account's header"
+assert_eq "$(wc -l < "$BANKED_CALLS")" "1" "the Account with zero never fetches details"
+
+output_banked=$(BANKED_DETAIL_STATUS=22 run_banked)
+assert_eq "$(resets_line "$output_banked")" 'default:{"count":3,"expiries":[]}|work:null' "a failed request keeps the held count"
+assert_match "$output_banked" '^CREDS_STATUS=ok$' "a failed detail request keeps the usage status"
+assert_match "$output_banked" '^PRIMARY_UTIL=42$' "a failed detail request keeps Window utilisation"
+
+for malformed in '{broken' '{"credits":{}}' '{"credits":[{"status":"available","expires_at":"invalid"}]}'; do
+    output_banked=$(BANKED_DETAIL="$malformed" run_banked)
+    assert_eq "$(resets_line "$output_banked")" 'default:{"count":3,"expiries":[]}|work:null' "malformed details keep the held count"
+    assert_match "$output_banked" '^CREDS_STATUS=ok$' "malformed details keep the usage status"
+    assert_match "$output_banked" '^PRIMARY_UTIL=42$' "malformed details keep Window utilisation"
+done
+
+: > "$BANKED_CALLS"
+output_banked=$(BANKED_USAGE='{"rate_limit":{"primary_window":{"used_percent":42}}}' run_banked)
+assert_eq "$(resets_line "$output_banked")" 'default:null|work:null' "an absent count clears the Account's banked resets"
+assert_eq "$(wc -l < "$BANKED_CALLS")" "0" "an absent count skips the detail request"
+output_banked=$(BANKED_USAGE='{"rate_limit_reset_credits":{"available_count":3}}' run_banked)
+assert_eq "$(resets_line "$output_banked")" 'default:keep|work:null' "a failed usage reading preserves the last known count"
+assert_match "$output_banked" '^ACCOUNT_CREDS_STATUS=default:expired,work:ok$' "the failed Account's reading is not current"
+assert_eq "$(wc -l < "$BANKED_CALLS")" "0" "a failed usage reading skips the detail request"
+assert_match "$OUTPUT5" '^ACCOUNT_BANKED_RESETS=$' "the not-installed report carries the banked resets key"
 
 # ============================================================
 echo ""
