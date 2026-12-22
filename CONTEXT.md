@@ -95,6 +95,11 @@ How much of a Window has been consumed, as a percentage of the Window's
 allowance.
 _Avoid_: usage, consumption, burn
 
+**Banked Reset**:
+A saved, one-off refill of an Account's rate Windows, with an optional expiry.
+The Popout shows how many the Account holds, the next expiry and whether to use
+one. The user redeems it at the provider.
+
 **Cost**:
 What a Source's tokens would have cost at the providers' published API rates,
 not what the subscription was paid. The figure is an estimate wherever it

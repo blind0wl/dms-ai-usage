@@ -268,7 +268,7 @@ function readAccountKey(result, d, key, val) {
         return null;
 
     var values;
-    if (spec.type === "spend")
+    if (spec.type === "spend" || spec.type === "bankedResets")
         values = Sources.nameValueMap(val.split("|"));
     else if (spec.type === "series")
         values = Sources.nameValueMap(val.split("|"), parseDaily);
@@ -299,6 +299,8 @@ function readAccountKey(result, d, key, val) {
 function readAccountValue(type, value) {
     if (type === "spend")
         return parseSpend(value);
+    if (type === "bankedResets")
+        return parseBankedResets(value);
     if (value === "none" && type === "number")
         return null;
     if (type === "number")
@@ -306,6 +308,15 @@ function readAccountValue(type, value) {
     if (type === "boolean")
         return value === "true";
     return value;
+}
+
+function parseBankedResets(value) {
+    var resets;
+    try { resets = JSON.parse(value); } catch (e) { return null; }
+    if (!resets || !Number.isSafeInteger(resets.count) || resets.count <= 0 || !Array.isArray(resets.expiries)
+            || !resets.expiries.every(Number.isSafeInteger))
+        return null;
+    return resets;
 }
 
 // Complete records replace one another, so switching plans or losing a cap
@@ -396,7 +407,9 @@ function render(state, accounts, opts) {
     var selected = options.selected || "all";
     if (selected !== "all" && (state.accounts || []).indexOf(selected) < 0)
         selected = "all";
-    var pd = selected !== "all" ? (accounts || {})[selected] : null;
+    var overlays = accounts || {};
+    var pd = selected !== "all" ? overlays[selected] : null;
+    st.bankedResetAccounts = bankedResetAccounts(state, overlays);
 
     if (pd) {
         overlayScalars(st, pd);
@@ -427,6 +440,25 @@ function render(state, accounts, opts) {
     var todaySeries = pd && pd.daily ? pd.daily : st.dailyTokens;
     st.todayTokens = (todaySeries && todaySeries[options.todayIndex || 0]) || 0;
     return st;
+}
+
+// Advice needs every Account's own reading even when the Source is displayed
+// as a single aggregate. Only Window lengths come from the Source.
+function bankedResetAccounts(state, overlays) {
+    var accounts = [];
+    (state.accounts || []).forEach(function (name) {
+        var pd = overlays[name];
+        if (!pd || !pd.bankedResets || pd.credsStatus === Sources.DISABLED)
+            return;
+        var windows = [];
+        ["primary", "secondary", "tertiary"].forEach(function (slot) {
+            var util = pd[slot + "Util"];
+            if (typeof util === "number")
+                windows.push(overlayWindow(state[slot], util, pd[slot + "Reset"] || ""));
+        });
+        accounts.push({ name: name, bankedResets: pd.bankedResets, credsStatus: pd.credsStatus, windows: windows });
+    });
+    return accounts;
 }
 
 // The overlay fields that replace a Source's own figure one for one. A field

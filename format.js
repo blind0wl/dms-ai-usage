@@ -106,6 +106,28 @@ function resetClockLabel(resetMs) {
     return " (" + Qt.formatDateTime(resetDate, "HH:mm") + ")";
 }
 
+function formatBankedReset(row, lang) {
+    var key;
+    if (row.advice === "use")
+        key = "Use a banked reset now · %1 held";
+    else if (row.advice === "hold")
+        key = row.held === 1 ? "Hold %1 banked reset" : "Hold %1 banked resets";
+    else
+        key = row.held === 1 ? "%1 banked reset" : "%1 banked resets";
+
+    var text = Tr.tr(key, lang).replace("%1", row.held);
+    if (row.nextExpiry !== null) {
+        var expiry = new Date(row.nextExpiry);
+        var locale = Qt.locale(lang);
+        var date = expiry.toLocaleDateString(locale, "d MMM");
+        if (row.expiresSoon)
+            date += " " + Qt.formatTime(expiry, "HH:mm");
+        var expiryKey = row.advice === "use" ? "next expires %1" : "Expires %1";
+        text += (row.advice === "use" ? ", " : " · ") + Tr.tr(expiryKey, lang).replace("%1", date);
+    }
+    return row.account ? row.account + " · " + text : text;
+}
+
 function formatCountdown(resetMs, lang, now) {
     if (!resetMs)
         return "";

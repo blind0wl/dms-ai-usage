@@ -49,10 +49,11 @@ const Tr = load("translations.js", "; this.api = { tr };").api;
 const Sources = load("sources.js", "; this.api = { spendUtilisation };").api;
 const State = load("state.js", "; this.api = { hasCurrentReading };", { Sources }).api;
 
-// resetClockLabel formats through Qt.formatDateTime, which exists only under
-// QML. This shim models the engine for the three patterns format.js uses; it
-// is sandbox plumbing, not a copy of anything under test.
+// The date formatters use Qt's local clock and locale APIs. Stand in for
+// those APIs under Node so the tests exercise the widget's actual copy.
 const Qt = {
+    locale: (lang) => lang,
+    formatTime: (date, fmt) => Qt.formatDateTime(date, fmt),
     formatDateTime: function (date, fmt) {
         const pad = (n) => (n < 10 ? "0" : "") + n;
         const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -64,9 +65,17 @@ const Qt = {
     }
 };
 
+class QtDate extends Date {
+    toLocaleDateString(locale, pattern) {
+        if (pattern !== "d MMM")
+            throw new Error("Unknown Qt date format " + pattern);
+        return this.getDate() + " " + this.toLocaleString(locale, { month: "short" });
+    }
+}
+
 const Format = load("format.js",
-    "; this.api = { formatTokens, formatCost, paceInfo, calendarMonthPaceInfo, formatCountdown, resetClockLabel, formatWindowLabel, formatTier, formatSubscription, paceLabel, shortModelName, todayIndex };",
-    { Tr: Tr, Qt: Qt }).api;
+    "; this.api = { formatTokens, formatCost, paceInfo, calendarMonthPaceInfo, formatCountdown, resetClockLabel, formatBankedReset, formatWindowLabel, formatTier, formatSubscription, paceLabel, shortModelName, todayIndex };",
+    { Tr: Tr, Qt: Qt, Date: QtDate }).api;
 
 // Exercise the production widget adapter against the real State and Sources
 // modules, while pinning its live clock for repeatable monthly-boundary cases.
@@ -245,6 +254,19 @@ eq(Format.paceLabel({ status: "over", delta: 10.4 }, "fr"), "10% au-dessus du ry
 eq(Format.paceLabel({ status: "under", delta: -7.6 }, "en"), "8% under pace", "under pace rounds its delta");
 eq(Format.paceLabel({ status: "on" }, "en"), "On pace", "on pace labels");
 eq(Format.paceLabel({ status: "unknown" }, "en"), "", "an unknown pace reads as empty");
+
+// --- Banked reset copy ---
+const expiry = new Date(2027, 0, 3, 6, 31).getTime();
+eq(Format.formatBankedReset({ held: 2, advice: "use", nextExpiry: expiry }, "en"),
+    "Use a banked reset now · 2 held, next expires 3 Jan", "use-now copy shows the next date");
+eq(Format.formatBankedReset({ held: 1, advice: "hold", nextExpiry: expiry, expiresSoon: true, account: "work" }, "en"),
+    "work · Hold 1 banked reset · Expires 3 Jan 06:31", "a named Account shows the local time within 24 hours");
+eq(Format.formatBankedReset({ held: 1, advice: "", nextExpiry: expiry }, "en"),
+    "1 banked reset · Expires 3 Jan", "a stale reading omits advice");
+eq(Format.formatBankedReset({ held: 2, advice: "hold", nextExpiry: null }, "fr"),
+    "Garder 2 recharges de limites", "French hold copy uses the plural and omits an unknown expiry");
+eq(Format.formatBankedReset({ held: 1, advice: "", nextExpiry: expiry }, "es"),
+    "1 reinicio de límites en reserva · Caduca el 3 ene", "Spanish copy localises the month");
 
 // --- shortModelName ---
 eq(Format.shortModelName("opus"), "Opus", "shortModelName capitalises");

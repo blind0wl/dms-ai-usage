@@ -29,6 +29,7 @@ var ACCOUNT_FIELDS = {
     WEEK_COST: { field: "weekCost", type: "number" },
     MONTH_COST: { field: "monthCost", type: "number" },
     SPEND: { field: "spend", type: "spend" },
+    BANKED_RESETS: { field: "bankedResets", type: "bankedResets" },
     EXTRA_USAGE: { field: "extraUsageEnabled", type: "boolean" },
     DAILY: { field: "daily", type: "series" },
     DAILY_COSTS: { field: "dailyCosts", type: "series" },
@@ -577,7 +578,7 @@ var SOURCES = [
             fieldLabelKey: "Config directory",
             placeholder: "~/.codex-work",
             fields: pickFields("chatgpt", [
-                "SUBSCRIPTION", "CREDS_STATUS", "WEEK_TOKENS",
+                "SUBSCRIPTION", "CREDS_STATUS", "BANKED_RESETS", "WEEK_TOKENS",
                 "MONTH_TOKENS", "WEEK_MESSAGES", "WEEK_SESSIONS",
                 "TODAY_COST", "WEEK_COST", "MONTH_COST", "DAILY_COSTS",
                 "DAILY", "WEEK_MODELS",
@@ -935,6 +936,49 @@ function hasReading(state) {
     return !!state && state.hasData === true;
 }
 
+function bankedResetAdvice(account, now) {
+    var resets = account.bankedResets;
+    var held = resets.count;
+    var nextExpiry = null;
+    for (var i = 0; i < resets.expiries.length; i++) {
+        var expiry = resets.expiries[i];
+        if (expiry < now)
+            held--;
+        else if (nextExpiry === null || expiry < nextExpiry)
+            nextExpiry = expiry;
+    }
+    if (held <= 0)
+        return null;
+
+    var day = 24 * 60 * 60 * 1000;
+    var expiresSoon = nextExpiry !== null && nextExpiry - now <= day;
+    var advice = "";
+    if (account.credsStatus === "ok") {
+        var useNow = account.windows.some(function (w) {
+            return (expiresSoon && w.util > 0)
+                || (w.windowSeconds === 604800 && w.util >= 90 && w.resetMs - now > day);
+        });
+        advice = useNow ? "use" : "hold";
+    }
+    return { held: held, nextExpiry: nextExpiry, expiresSoon: expiresSoon, advice: advice };
+}
+
+function bankedResetRows(state, now, selected) {
+    var rows = [];
+    var accounts = state && state.bankedResetAccounts || [];
+    for (var i = 0; i < accounts.length; i++) {
+        var account = accounts[i];
+        if (selected && selected !== "all" && account.name !== selected)
+            continue;
+        var row = bankedResetAdvice(account, now);
+        if (row) {
+            row.account = state.accounts.length > 1 ? account.name : "";
+            rows.push(row);
+        }
+    }
+    return rows;
+}
+
 // One Overview row. It carries everything the Overview tab draws, so the tab is
 // a dumb repeater and every ranking rule stays testable here.
 //
@@ -951,7 +995,7 @@ function hasReading(state) {
 // Returns null for a hidden Source: hiding is a display decision the widget
 // makes once (Sources.isHidden), so this reads the shared value rather than
 // re-deriving the rule from a single status.
-function overviewRow(state) {
+function overviewRow(state, now) {
     if (!state || !state.id || state.hidden === true)
         return null;
 
@@ -979,6 +1023,7 @@ function overviewRow(state) {
         windowSeconds: win.windowSeconds || (declared && declared.windowSeconds) || 0,
         util: tightest ? tightest.util : budgetUtil !== null ? budgetUtil : 0,
         resetMs: tightest ? tightest.resetMs : 0,
+        bankedResets: bankedResetRows(state, now),
         // Ranked means the row holds a current-enough reading to sort by.
         ranked: reading && !missing && !blocked && (!!tightest || budgetUtil !== null),
         // Stale marks an Unavailable Source's last known reading as not current.
@@ -1017,14 +1062,14 @@ function overviewRow(state) {
 //
 // Fewer than two rows means there is nothing to compare, so the Overview is
 // absent: a comparison of one is noise.
-function overviewRows(states) {
+function overviewRows(states, now) {
     if (!Array.isArray(states))
         return [];
 
     var ranked = [];
     var unranked = [];
     for (var i = 0; i < states.length; i++) {
-        var row = overviewRow(states[i]);
+        var row = overviewRow(states[i], now);
         if (!row)
             continue;
         if (row.ranked)

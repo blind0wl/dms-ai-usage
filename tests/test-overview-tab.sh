@@ -36,7 +36,7 @@ const load = (file, suffix) => {
     return sandbox;
 };
 
-const reg = load("sources.js", "; this.api = { SOURCES, byId, ids, overviewRow, overviewRows, OVERVIEW_TAB };").api;
+const reg = load("sources.js", "; this.api = { SOURCES, byId, ids, overviewRow, overviewRows, bankedResetAdvice, OVERVIEW_TAB };").api;
 const tr = load("translations.js", "; this.strings = strings;").strings;
 
 const widget = fs.readFileSync(path.join(root, "AiUsageWidget.qml"), "utf8");
@@ -118,7 +118,7 @@ if (shownBinding) {
 }
 check(/overviewStates: root\.visibleDescriptors\.map/.test(widget),
       "the Overview ranks the visible Sources in settings order");
-check(/overviewRows: Sources\.overviewRows\(root\.overviewStates\)/.test(widget),
+check(/overviewRows: Sources\.overviewRows\(root\.overviewStates, root\.countdownNow\)/.test(widget),
       "the rows come from the registry's ranking, which holds the two-Source floor");
 
 // --- The widget renders the strip and the body from that one list ---
@@ -199,6 +199,53 @@ check(/Theme\.surfaceVariant/.test(section), "the bar draws a track behind the f
 // so its three locales are pinned here.
 check(tr["stale"] !== undefined && tr["stale"].fr && tr["stale"].es,
       "the stale marker is translated");
+
+const now = Date.parse("2026-12-20T00:00:00Z");
+const day = 86400000;
+const account = (name, util, reset, expiries, credsStatus = "ok") => ({
+    name, credsStatus, bankedResets: { count: 1, expiries },
+    windows: [{ util, resetMs: now + reset, windowSeconds: 604800 }]
+});
+for (const [util, reset, expiries, expected, label] of [
+    [89.99, day + 1, [], "hold", "just below 90% weekly utilisation"],
+    [90, day + 1, [], "use", "exactly 90% weekly utilisation with over 24 hours left"],
+    [91, day, [], "hold", "a weekly reset exactly 24 hours away"],
+    [91, day - 1, [], "hold", "a weekly reset in under 24 hours"],
+    [1, day, [now + day + 1], "hold", "an expiry over 24 hours away"],
+    [1, day, [now + day], "use", "an expiry exactly 24 hours away"],
+    [1, day, [now], "use", "an expiry that has not yet passed"],
+    [0, day, [now + day], "hold", "an imminent expiry with zero utilisation"]
+]) {
+    check(reg.bankedResetAdvice(account("default", util, reset, expiries), now).advice === expected, label);
+}
+check(reg.bankedResetAdvice(account("default", 100, day + 1, [now - 1]), now) === null,
+      "a passed expiry leaves nothing to show even with a tight weekly Window");
+const onlyShortWindow = account("default", 100, day + 1, []);
+onlyShortWindow.windows[0].windowSeconds = 18000;
+check(reg.bankedResetAdvice(onlyShortWindow, now).advice === "hold",
+      "high usage in a non-weekly Window does not trigger weekly advice");
+onlyShortWindow.bankedResets.expiries = [now + day];
+check(reg.bankedResetAdvice(onlyShortWindow, now).advice === "use",
+      "positive utilisation in a non-weekly Window can trigger expiry advice");
+
+const chatgpt = fixture("chatgpt", {
+    accounts: ["default", "work", "empty"],
+    bankedResetAccounts: [
+        account("default", 91, day + 1, [now + 2 * day], "unavailable"),
+        account("work", 1, day + 1, [now + day + 1])
+    ]
+});
+const bankedRows = (source, clock) => reg.overviewRows([source, fixture("claude")], clock)
+    .find(row => row.id === "chatgpt").bankedResets;
+const firstRows = bankedRows(chatgpt, now);
+check(firstRows.length === 2 && firstRows[0].account === "default" && firstRows[0].advice === ""
+      && firstRows[0].nextExpiry === now + 2 * day && firstRows[1].advice === "hold",
+      "the Overview shows only holding Accounts, with names and per-Account freshness");
+check(bankedRows(chatgpt, now + 1)[1].advice === "use" && bankedRows(chatgpt, now + 1)[1].expiresSoon,
+      "the Overview updates its expiry advice when the clock crosses 24 hours");
+check(bankedRows(chatgpt, now + day + 2).length === 1, "a clock tick removes expired Account lines");
+check(bankedRows(Object.assign({}, chatgpt, { accounts: ["work"], bankedResetAccounts: [chatgpt.bankedResetAccounts[1]] }), now)[0].account === "",
+      "a single Account needs no name prefix");
 
 console.log(results.join("\n"));
 NODE

@@ -28,6 +28,7 @@ The Overview is the Popout's first tab. It ranks the Sources you have visible by
 - **Popout tabs**, the Overview first and then one tab per visible Source:
   - **Claude**: 5-hour and 7-day rate window utilization with countdown timers and pacing; usage-based Enterprise accounts show reported monthly spend, allowance, remaining funds and UTC calendar-month pacing
   - **ChatGPT**: primary and secondary rate windows (lengths reported by the API) with countdown timers and pacing
+  - **ChatGPT banked resets**: per-account counts, next expiry and advice in the popout, with a taskbar dot when it's time to use one
   - **Z.ai**: 5-hour and weekly rate windows with countdown timers and pacing, plus weekly model-call count
   - **opencode Go**: 5-hour and weekly rate windows with countdown timers and pacing. The usage endpoint carries no plan name and no spend figures, so this tab shows no token, cost, chart or model breakdown
   - Token consumption breakdown for Claude, ChatGPT and Z.ai (today, calendar week, calendar month for Claude and ChatGPT; calendar week and month plus model-call count for Z.ai)

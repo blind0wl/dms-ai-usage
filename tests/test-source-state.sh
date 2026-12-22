@@ -43,7 +43,7 @@ const load = (file, suffix, extra) => {
     return sandbox;
 };
 
-const Sources = load("sources.js", "; this.api = { SOURCES, byId, wirePair, splitList, nameValueMap, nextNotInstalledCount, isHidden, hasReading, STATUS_KEY, NOT_INSTALLED, BLOCKING_REQUIREMENT, BLOCKED, LIST_KEY };").api;
+const Sources = load("sources.js", "; this.api = { SOURCES, byId, wirePair, splitList, nameValueMap, nextNotInstalledCount, isHidden, hasReading, bankedResetRows, STATUS_KEY, NOT_INSTALLED, BLOCKING_REQUIREMENT, BLOCKED, DISABLED, LIST_KEY };").api;
 const State = load("state.js", "; this.api = { empty, readLine, render, hasCurrentReading };", { Sources }).api;
 
 const results = [];
@@ -315,6 +315,49 @@ check(Sources.hasReading({ credsStatus: "unavailable", hasData: true }) === true
       "the Pill keeps its hollow ring for a degraded Source the other surfaces draw stale");
 check(Sources.hasReading({ credsStatus: "not_installed", hasData: false }) === false,
       "a Not installed Source with no reading has nothing for any surface to draw");
+
+const day = 86400000;
+const now = Date.parse("2026-12-20T00:00:00Z");
+const weeklyReset = new Date(now + day + 1).toISOString();
+const resetReport = report("chatgpt", [
+    "ACCOUNTS=default,work,empty",
+    "PRIMARY_WINDOW_SECONDS=604800",
+    "SECONDARY_WINDOW_SECONDS=18000",
+    "PRIMARY_UTIL=95",
+    "CREDS_STATUS=ok",
+    `ACCOUNT_PRIMARY_RESET=default:${weeklyReset},work:${weeklyReset}`,
+    "ACCOUNT_PRIMARY_UTIL=default:90",
+    "ACCOUNT_SECONDARY_UTIL=default:1,work:2",
+    `ACCOUNT_BANKED_RESETS=default:{"count":2,"expiries":[${now - 1},${now + 2 * day}]}|work:{"count":1,"expiries":[]}|empty:null`,
+    "ACCOUNT_CREDS_STATUS=default:ok,work:ok,empty:ok"
+]);
+const resetState = State.render(resetReport.state, resetReport.accounts, { selected: "work" });
+const allResets = Sources.bankedResetRows(resetState, now);
+check(allResets.length === 2 && allResets[0].account === "default" && allResets[0].advice === "use"
+      && allResets[0].held === 1 && allResets[0].nextExpiry === now + 2 * day,
+      "the weekly primary Window triggers advice and expired resets reduce the held count");
+check(allResets[1].account === "work" && allResets[1].advice === "hold" && allResets[1].nextExpiry === null,
+      "an Account with no weekly reading cannot borrow utilisation from another Account");
+const selectedResets = Sources.bankedResetRows(resetState, now, "work");
+check(selectedResets.length === 1 && selectedResets[0].account === "work", "the Source tab can select one holding Account");
+for (const status of ["expired", "unavailable", "blocked", "missing"]) {
+    const failed = report("chatgpt", [
+        "ACCOUNT_BANKED_RESETS=default:keep|work:keep",
+        `ACCOUNT_CREDS_STATUS=default:${status},work:ok`
+    ], resetReport);
+    const rows = Sources.bankedResetRows(State.render(failed.state, failed.accounts), now);
+    check(rows[0].held === 1 && rows[0].nextExpiry === now + 2 * day && rows[0].advice === "" && rows[1].advice === "hold",
+          `${status} preserves the last known count and expiry without advice for the affected Account`);
+}
+const disabledResets = report("chatgpt", [
+    "ACCOUNT_BANKED_RESETS=default:keep|work:keep",
+    "ACCOUNT_CREDS_STATUS=default:disabled,work:ok"
+], resetReport);
+check(Sources.bankedResetRows(State.render(disabledResets.state, disabledResets.accounts), now).map((r) => r.account).join() === "work",
+      "a disabled Account shows no banked reset");
+const noResets = report("chatgpt", ["ACCOUNT_BANKED_RESETS=default:null|work:null"], resetReport);
+check(Sources.bankedResetRows(State.render(noResets.state, noResets.accounts), now).length === 0,
+      "a fresh reading without a held count clears a previous reading");
 
 console.log(results.join("\n"));
 NODE

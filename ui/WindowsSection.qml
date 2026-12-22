@@ -31,6 +31,7 @@ StyledRect {
     readonly property var api: ctx ? ctx.api : null
     readonly property bool showPacing: ctx ? ctx.showPacing : true
     readonly property bool showCounts: section ? section.counts === true : false
+    readonly property var bankedResets: ctx ? ctx.bankedResets : []
 
     // A Source with no reading has nothing to draw, so the card is dropped
     // rather than drawing a fabricated zero. The rule is the registry's
@@ -44,7 +45,8 @@ StyledRect {
     readonly property bool noFallback: source !== null && !Sources.hasReading(source)
     // The Section's own intent to show. The renderer reads this rather than
     // `visible`, which QML reports as false while an ancestor is hidden.
-    readonly property bool shown: source !== null && !noFallback && !!Sources.tightestWindow(source)
+    readonly property bool showsWindows: source !== null && !noFallback && !!Sources.tightestWindow(source)
+    readonly property bool shown: showsWindows || bankedResets.length > 0
 
     // Whether the tertiary row has a reading to draw. A Source with no
     // tertiary reading draws no third row rather than a fabricated zero.
@@ -86,7 +88,7 @@ StyledRect {
                     return parts.join(" · ");
                 }
 
-                visible: win !== null && win.reported !== false
+                visible: root.showsWindows && win !== null && win.reported !== false
                 width: card.width
                 spacing: Theme.spacingXS
 
@@ -171,6 +173,21 @@ StyledRect {
             font.pixelSize: Theme.fontSizeSmall
             color: Theme.surfaceVariantText
             text: root.section && root.section.captionKey ? root.api.tr(root.section.captionKey) : ""
+        }
+
+        Repeater {
+            model: root.bankedResets
+
+            delegate: StyledText {
+                required property var modelData
+
+                width: card.width
+                text: root.api.bankedResetLabel(modelData)
+                font.pixelSize: Theme.fontSizeSmall
+                font.weight: modelData.advice === "use" ? Font.Medium : Font.Normal
+                color: modelData.advice === "use" ? Theme.primary : Theme.surfaceVariantText
+                wrapMode: Text.WordWrap
+            }
         }
     }
 }

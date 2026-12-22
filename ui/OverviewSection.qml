@@ -212,6 +212,21 @@ Column {
                     color: Theme.surfaceVariantText
                     wrapMode: Text.WordWrap
                 }
+
+                Repeater {
+                    model: row.modelData.bankedResets
+
+                    delegate: StyledText {
+                        required property var modelData
+
+                        width: parent.width
+                        text: root.api.bankedResetLabel(modelData)
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.weight: modelData.advice === "use" ? Font.Medium : Font.Normal
+                        color: modelData.advice === "use" ? Theme.primary : Theme.surfaceVariantText
+                        wrapMode: Text.WordWrap
+                    }
+                }
             }
         }
     }
